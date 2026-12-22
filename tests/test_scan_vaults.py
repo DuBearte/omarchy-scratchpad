@@ -71,6 +71,22 @@ def test_registry_basic():
         check("registry: registryCount=1", payload["registryCount"] == 1, out)
 
 
+def test_registry_mapping():
+    with tempfile.TemporaryDirectory() as home:
+        vault = os.path.join(home, "Registered")
+        os.mkdir(vault)
+        make_registry(home, {"bad": {"path": "/bad\0path"}, "invalid": {"path": "/\ud800"},
+                             "a123": {"path": vault}, "b234": {"path": vault}})
+        code, out, err = run_helper("scan-vaults", home)
+        check("registry: keyed entries filtered and deduplicated",
+              code == 0 and json.loads(out)["vaults"] == [vault], err + out)
+        path = os.path.join(home, ".config", "obsidian", "obsidian.json")
+        os.unlink(path)
+        os.mkfifo(path)
+        code, out, err = run_helper("scan-vaults", home)
+        check("registry: FIFO ignored", code == 0 and json.loads(out)["vaults"] == [], err + out)
+
+
 def test_registry_garbage_and_oversize():
     with tempfile.TemporaryDirectory() as home:
         cfg = os.path.join(home, ".config", "obsidian")
@@ -333,6 +349,33 @@ def test_note_write_still_works():
         check("writer: second note, no dup heading", content.count("# 2026-09-13") == 1, content)
 
 
+def test_note_line_boundaries():
+    heading = b"# 2026-09-13"
+    note = "- 10:01 — next"
+    line = note.encode() + b"\n"
+    with tempfile.TemporaryDirectory() as vault:
+        os.mkdir(os.path.join(vault, "S"))
+        filename = "2026-09-13.md"
+        path = os.path.join(vault, "S", filename)
+        for label, original, prefix in [
+            ("empty", b"", heading + b"\n"),
+            ("heading only", heading, b"\n"),
+            ("unterminated bullet", heading + "\n- café".encode(), b"\n"),
+            ("missing heading", b"existing text", b"\n" + heading + b"\n"),
+            ("final LF", heading + b"\ntext\n", b""),
+            ("final CRLF", heading + b"\r\ntext\r\n", b""),
+            ("past heading scan", heading + b"\n" + b"x" * (4 * 1024 * 1024), b"\n"),
+        ]:
+            with open(path, "wb") as fh:
+                fh.write(original)
+            code, _, err = run_helper("note", vault, "S", filename, heading.decode(),
+                                      env_extra={"SCRATCHPAD_NOTE": note})
+            with open(path, "rb") as fh:
+                actual = fh.read()
+            check("writer: " + label, code == 0 and actual == original + prefix + line,
+                  err + repr(actual[-80:]))
+
+
 def test_note_heading_is_line_match():
     with tempfile.TemporaryDirectory() as vault:
         path = os.path.join(vault, "S", "2026-09-13.md")
@@ -485,6 +528,7 @@ def test_race_symlink_swap_during_scan():
 def main():
     tests = [
         test_registry_basic,
+        test_registry_mapping,
         test_registry_garbage_and_oversize,
         test_registry_filters,
         test_scan_find_and_dedup,
@@ -496,6 +540,7 @@ def main():
         test_home_edge_cases,
         test_output_shape_and_cap,
         test_note_write_still_works,
+        test_note_line_boundaries,
         test_note_heading_is_line_match,
         test_note_missing_vault_not_created,
         test_note_parent_symlink_allowed,

@@ -32,8 +32,9 @@ vault. Obsidian picks it up instantly; no sync plugin or REST API needed.
   fallbacks
 - **Self-sizing UI** — the capture box grows with your text; the vault list
   grows with the number of vaults
-- **Error recovery** — a failed write reopens the setup wizard instead of
-  leaving you stuck
+- **Error recovery** — a failed note write can reopen setup with your draft
+  retained for retry. Unsafe symlinks are refused. Failed settings saves
+  leave confirmation open
 
 ## Install
 
@@ -41,7 +42,7 @@ vault. Obsidian picks it up instantly; no sync plugin or REST API needed.
 omarchy plugin add https://github.com/DuBearte/omarchy-scratchpad.git --enable
 ```
 
-Then add the keybinding in `~/.config/hypr/bindings.lua`:
+Choose a bar section if prompted. Super+N is optional and is not installed automatically. Check for conflicts with `hyprctl binds`, then add the keybinding in `~/.config/hypr/bindings.lua`:
 
 ```lua
 o.bind("SUPER + N", "Scratchpad", "omarchy-shell shell toggle io.github.dubearte.scratchpad")
@@ -70,8 +71,11 @@ Settings live in `~/.config/omarchy/scratchpad-io.github.dubearte/settings.json`
 - `vaultPath` — absolute path to the vault (or any target folder)
 - `folder` — subfolder inside the vault where daily notes are written
 
-Delete the file and use the bar icon's right-click (or SUPER+N) to re-run the
-setup wizard.
+Right-click the bar icon to change settings. Use ↑/↓ and Enter to choose a
+vault, or press Tab or Backspace to enter an absolute path or a path starting
+with `~/`. Type a subfolder name, such as `Scratchpad`. An empty subfolder
+cancels setup. Review the displayed path and press Enter to confirm or
+Backspace to edit. Esc cancels without changing the previous configuration.
 
 ## Requirements
 
@@ -79,18 +83,24 @@ setup wizard.
 - An Obsidian vault anywhere on disk (the plugin only writes markdown files —
   Obsidian itself doesn't need to be running)
 
-External commands and runtimes the plugin invokes (all ship with a stock
-Omarchy install, so there is nothing extra to install):
+Tested with Omarchy 4.6.2-1, Hyprland 0.57.2 and Omarchy's Quickshell
+0.3.2 (2b4501a). These are reference versions, not minimums. Installation
+uses Git. Manual entry works without the native picker.
 
 | Command | Provided by | Used for |
 |---|---|---|
 | `hyprctl` | Hyprland | floating/centering the folder-picker window during setup |
-| `qml6` | Qt6 (a Quickshell runtime dependency) | the optional native folder-picker dialog |
+| `bash`, `dirname`, `realpath`, `sleep` | bash and coreutils | folder-picker wrapper |
+| `omarchy-shell`, `omarchy-notification-send` | Omarchy | toggle, reconfiguration and error notifications |
+| `qml6` | qt6-declarative | the optional native folder-picker dialog |
 | `jq` | jq (ships with Omarchy) | finding the folder-picker window in `hyprctl clients` output |
 | `python3` | python (a hard dependency of Omarchy's `uwsm` session manager) | `scripts/note-writer.py`, the writer that saves notes and settings, and the bounded vault scanner |
 
 ## Notes
 
+- When an existing file lacks a final newline, the next append starts on a
+  fresh line. Existing bytes are preserved. The heading search covers the
+  first 4 MiB. A heading beyond that limit can be repeated.
 - Notes are plain filesystem appends; if you use Syncthing or another sync
   tool on your vault, make sure its index is healthy — a corrupted sync index
   can interfere with externally-created files
@@ -114,17 +124,18 @@ Omarchy install, so there is nothing extra to install):
 - First-run vault discovery is bounded and self-contained in the same helper
   (`scan-vaults`): the Obsidian registry read is size-capped before parsing,
   the `.obsidian` scan never follows symlinks and is capped by visited
-  directories, entries per directory, depth and result count, and the whole
-  scan runs under a hard deadline with a small validated JSON result. Setup
-  stays interactive even against a huge or hostile home directory.
+  directories, entries per directory, depth and result count, and the
+  directory walk checks a 10-second budget between directories. The UI
+  has a separate 14-second timeout. Slow filesystem calls may outlast the
+  walk budget. If your vault is missing, enter its path manually.
 
 ## Development
 
-Check your work the same way the shell does:
+Run from the repository root:
 
 ```
 python3 tests/test_scan_vaults.py
-omarchy plugin validate ~/.config/omarchy/plugins/io.github.dubearte.scratchpad
+omarchy plugin validate "$PWD"
 ```
 
 ## Updating

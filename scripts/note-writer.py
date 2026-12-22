@@ -46,6 +46,7 @@ Security model (requested in the marketplace review of this plugin):
 """
 
 import errno
+from itertools import islice
 import json
 import os
 import stat
@@ -231,6 +232,10 @@ def do_note(vault, folder, filename, heading):
             # heading on an existing file, never to a lost or overwritten
             # note.
             st = os.fstat(fd)
+            # Read the real tail, even when the heading scan is capped.
+            # Append the separator and new content in the same payload.
+            if st.st_size and os.pread(fd, 1, st.st_size - 1) != b"\n":
+                payload += b"\n"
             if heading not in head_text(fd, st.st_size).splitlines():
                 payload += heading.encode("utf-8") + b"\n"
             payload += note.encode("utf-8", "surrogateescape") + b"\n"
@@ -260,7 +265,11 @@ def read_registry(path):
     error — discovery is best-effort by design."""
     candidates = []
     try:
-        with open(path, "rb") as fh:
+        # A FIFO in place of the registry must not stall discovery.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return candidates
             data = fh.read(MAX_REGISTRY_BYTES + 1)
     except OSError:
         return candidates
@@ -273,9 +282,11 @@ def read_registry(path):
     if not isinstance(parsed, dict):
         return candidates
     vaults = parsed.get("vaults")
-    if not isinstance(vaults, list):
+    if isinstance(vaults, dict):
+        vaults = vaults.values()
+    elif not isinstance(vaults, list):
         return candidates
-    for entry in vaults[:MAX_REGISTRY_ENTRIES]:
+    for entry in islice(vaults, MAX_REGISTRY_ENTRIES):
         if not isinstance(entry, dict):
             continue
         candidate = entry.get("path")
@@ -289,7 +300,10 @@ def add_registry_candidate(candidate, candidates):
     candidate = candidate.strip()
     if not candidate or not candidate.startswith("/"):
         return
-    if len(candidate.encode("utf-8", "surrogateescape")) > MAX_PATH_BYTES:
+    try:
+        if "\0" in candidate or len(candidate.encode("utf-8")) > MAX_PATH_BYTES:
+            return
+    except UnicodeEncodeError:
         return
     if any(part == ".." for part in candidate.split("/")):
         return
@@ -449,6 +463,7 @@ def do_scan_vaults(home):
     ordered = [path for path in ordered if is_real_dir(path)]
     if len(ordered) > MAX_SCAN_RESULTS:
         ordered = ordered[:MAX_SCAN_RESULTS]
+        truncated = True
     for candidate in ordered:
         if not candidate.startswith("/") or ".." in candidate.split("/"):
             fail("invalid scan result: " + candidate)  # defense in depth

@@ -53,7 +53,7 @@ Item {
     id: settingsFile
     path: root.settingsPath
     watchChanges: false
-    printErrors: true
+    printErrors: false
     onLoaded: root.applySettings()
     onLoadFailed: function(error) {
       root.log("no settings.json (" + error + ") — setup wizard will run")
@@ -84,7 +84,6 @@ Item {
     settingsGuard.environment = { "SCRATCHPAD_PAYLOAD": payload }
     settingsGuard.stdinEnabled = false
     settingsGuard.running = true
-    root.log("settings saved: vault=" + root.vaultPath + " folder=" + root.folder)
   }
 
   function expandPath(p) {
@@ -147,6 +146,7 @@ Item {
   }
 
   function dismiss() {
+    if (settingsGuard.running) return
     root.opened = false
     if (root.savedSetup) {
       root.vaultPath = root.savedSetup.vaultPath
@@ -163,6 +163,7 @@ Item {
   }
 
   function back() {
+    if (settingsGuard.running) return
     if (root.step === "folder") {
       root.step = "vault"
       Qt.callLater(function() { vaultList.forceActiveFocus() })
@@ -274,10 +275,11 @@ Item {
   }
 
   function submit() {
+    if (settingsGuard.running || noteWriter.running) return
     if (root.step === "vault") {
       var expanded = expandPath(setupInput.text)
       if (!expanded || expanded === home || expanded.indexOf("/") !== 0) {
-        Quickshell.execDetached([root.omarchyPath + "/bin/omarchy-notification-send", "Scratchpad", "Enter an absolute vault path (or leave blank to cancel)"])
+        Quickshell.execDetached([root.omarchyPath + "/bin/omarchy-notification-send", "Scratchpad", "Enter an absolute vault path or press Esc to cancel"])
         return
       }
       root.vaultPath = normalizeVaultPath(expanded)
@@ -303,13 +305,6 @@ Item {
 
     if (root.step === "confirm") {
       saveSettings()
-      root.savedSetup = null
-      root.log("setup complete — switching to capture")
-      root.step = "capture"
-      // Restore a note whose save failed and sent the user through setup.
-      var restored = root.pendingNote
-      root.pendingNote = ""
-      Qt.callLater(function() { input.text = restored; input.forceActiveFocus() })
       return
     }
 
@@ -360,6 +355,15 @@ Item {
         Quickshell.execDetached([root.omarchyPath + "/bin/omarchy-notification-send", "Scratchpad", "Settings path looks unsafe (symlink) — not saved"])
       } else if (exitCode !== 0) {
         root.log("settings write failed (exit " + exitCode + ")")
+        Quickshell.execDetached([root.omarchyPath + "/bin/omarchy-notification-send", "Scratchpad", "Settings not saved — check permissions and try again"])
+      } else if (root.opened && root.step === "confirm") {
+        root.savedSetup = null
+        root.log("setup complete — switching to capture")
+        root.step = "capture"
+        // Restore a note whose save failed and sent the user through setup.
+        var restored = root.pendingNote
+        root.pendingNote = ""
+        Qt.callLater(function() { input.text = restored; input.forceActiveFocus() })
       }
     }
   }
@@ -395,7 +399,7 @@ Item {
 
   readonly property string pluginDir: {
     var url = Qt.resolvedUrl("Scratchpad.qml")
-    return url.toString().replace(/^file:\/\//, "").replace(/\/[^/]*$/, "")
+    return uriToPath(url).replace(/\/[^/]*$/, "")
   }
 
   property string pickerOutput: ""
@@ -425,6 +429,7 @@ Item {
     }
 
     onExited: function(exitCode) {
+      if (!root.opened || root.step !== "vault") return
       var selected = String(root.pickerOutput || pickerStdout.text || "").trim()
       root.log("picker exited code=" + exitCode + " output=" + selected)
       if (exitCode === 0 && selected) {
@@ -442,7 +447,8 @@ Item {
 
   PanelWindow {
     id: panel
-    visible: root.opened
+    // Let the native dialog receive mouse and keyboard events.
+    visible: root.opened && !folderPickerProcess.running
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     WlrLayershell.namespace: "omarchy-scratchpad"
@@ -559,14 +565,19 @@ Item {
                 if (root.vaults.length) root.pickVault(root.vaults[root.vaultIndex])
                 event.accepted = true
               } else if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Tab) {
+                setupInput.clear()
                 root.vaultEntryMode = true
                 Qt.callLater(function() { setupInput.forceActiveFocus() })
                 event.accepted = true
               }
             }
 
-            Repeater {
+            ListView {
+              width: parent.width
+              height: Math.min(contentHeight, windowArea.height * 0.45)
+              clip: true
               model: root.vaults
+              currentIndex: root.vaultIndex
 
               delegate: Item {
                 required property var modelData
@@ -587,7 +598,7 @@ Item {
                   cursorShape: Qt.PointingHandCursor
                   hoverEnabled: true
                   onClicked: root.pickVault(modelData)
-                  onEntered: root.vaultIndex = index
+                  onPositionChanged: root.vaultIndex = index
                 }
 
                 Row {
@@ -611,6 +622,8 @@ Item {
 
                   Text {
                     id: vaultName
+                    width: Math.min(implicitWidth, parent.width * 0.4)
+                    elide: Text.ElideMiddle
                     textFormat: Text.PlainText
                     text: root.vaultName(modelData)
                     color: root.vaultIndex === index ? Color.accent : root.foreground
@@ -823,7 +836,7 @@ Item {
             id: input
             visible: root.step === "capture"
             width: parent.width
-            height: root.inputHeight
+            height: Math.min(root.inputHeight, windowArea.height * 0.55)
             focus: true
             activeFocusOnTab: true
             color: root.foreground
@@ -854,16 +867,10 @@ Item {
               anchors.leftMargin: 2
             }
           }
-        }
-
-        Item {
-          anchors.left: contentColumn.left
-          anchors.right: contentColumn.right
-          height: footerText.visible ? footerText.height : 0
 
           Text {
-            id: footerText
-            anchors.right: parent.right
+            width: parent.width
+            horizontalAlignment: Text.AlignRight
             textFormat: Text.PlainText
             text: root.step === "vault" && !root.vaultEntryMode ? ""
               : root.step === "vault" ? "Enter to continue \u00B7 Esc to cancel"
