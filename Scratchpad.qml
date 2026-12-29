@@ -318,8 +318,8 @@ Item {
   readonly property string helperPath: pluginDir + "/scripts/note-writer.py"
 
   function capture() {
-    var text = String(input.text || "").trim()
-    if (!text) {
+    var text = String(input.text || "")
+    if (!text.trim()) {
       root.dismiss()
       return
     }
@@ -332,7 +332,29 @@ Item {
     root.log("saving note to " + root.vaultDir + "/" + date + ".md")
     root.pendingNote = text
     noteWriter.command = [helperPath, "note", root.vaultPath, root.folder, date + ".md", heading]
-    noteWriter.environment = { "SCRATCHPAD_NOTE": "- " + timestamp + " — " + text.replace(/\n/g, " ") }
+    // Two spaces reach the content column of the "- " marker. Preserve
+    // block indentation, and do not add hard-break spaces inside code blocks.
+    var lines = text.split("\n")
+    var fenceChar = "", fenceLength = 0
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i]
+      var fence = line.match(/^ {0,3}(`{3,}|~{3,})/)
+      var inFence = fenceChar !== ""
+      if (fence && !inFence) {
+        fenceChar = fence[1][0]
+        fenceLength = fence[1].length
+      } else if (fence && fence[1][0] === fenceChar && fence[1].length >= fenceLength &&
+                 /^\s*$/.test(line.slice(fence[0].length))) {
+        fenceChar = ""
+      }
+      if (i < lines.length - 1 && line.trim() && !inFence && !fence && !/^( {4}|\t)/.test(line) && !/  $/.test(line))
+        lines[i] += "  "
+    }
+    // Give Markdown blocks their own starting column. Only keep the compact
+    // inline form for a single line that cannot begin a block construct.
+    var simpleLine = lines.length === 1 && /^[^\s#>*+`~_<\[\-\d]/.test(lines[0])
+    noteWriter.environment = { "SCRATCHPAD_NOTE": "- " + timestamp + " — " +
+                               (simpleLine ? "" : "\n\n  ") + lines.join("\n  ") }
     noteWriter.stdinEnabled = false
     noteWriter.running = true
   }
@@ -832,11 +854,29 @@ Item {
             }
           }
 
-          TextInput {
-            id: input
+          Flickable {
+            id: captureViewport
             visible: root.step === "capture"
             width: parent.width
             height: Math.min(root.inputHeight, windowArea.height * 0.55)
+            contentWidth: width
+            contentHeight: Math.max(height, input.paintedHeight)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            TextEdit {
+            id: input
+            width: captureViewport.width
+            height: Math.max(captureViewport.height, paintedHeight)
+            onCursorRectangleChanged: {
+              var top = cursorRectangle.y
+              var bottom = top + cursorRectangle.height
+              if (top < captureViewport.contentY)
+                captureViewport.contentY = top
+              else if (bottom > captureViewport.contentY + captureViewport.height)
+                captureViewport.contentY = Math.min(captureViewport.contentHeight - captureViewport.height,
+                                                    bottom - captureViewport.height)
+            }
             focus: true
             activeFocusOnTab: true
             color: root.foreground
@@ -844,7 +884,7 @@ Item {
             selectedTextColor: root.background
             font.family: root.fontFamily
             font.pixelSize: Style.font.heading
-            wrapMode: TextInput.Wrap
+            wrapMode: TextEdit.Wrap
             clip: true
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: function(event) {
@@ -852,8 +892,10 @@ Item {
                 root.dismiss()
                 event.accepted = true
               } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                root.submit()
-                event.accepted = true
+                if (!(event.modifiers & Qt.ShiftModifier)) {
+                  root.submit()
+                  event.accepted = true
+                }
               }
             }
 
@@ -866,6 +908,7 @@ Item {
               anchors.left: parent.left
               anchors.leftMargin: 2
             }
+            }
           }
 
           Text {
@@ -876,7 +919,7 @@ Item {
               : root.step === "vault" ? "Enter to continue \u00B7 Esc to cancel"
               : root.step === "folder" ? "Enter to review \u00B7 Esc to cancel"
               : root.step === "confirm" ? ""
-              : "Enter to save \u00B7 Esc to cancel"
+              : "Enter to save \u00B7 Shift+Enter for a new line \u00B7 Esc to cancel"
             color: root.foreground
             opacity: 0.4
             font.family: root.fontFamily

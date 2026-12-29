@@ -18,7 +18,7 @@ vault. Obsidian picks it up instantly; no sync plugin or REST API needed.
 ## Features
 
 - **Fast capture** — SUPER+N opens a themed text box that matches your Omarchy
-  theme; Enter saves, Esc cancels
+  theme; Enter saves, Shift+Enter adds a line break, Esc cancels
 - **Daily notes** — notes append as `- HH:MM — text` bullets to
   `<vault>/<folder>/YYYY-MM-DD.md`; the `# YYYY-MM-DD` heading is created
   automatically on the first note of the day
